@@ -5,15 +5,17 @@ pub trait Memory: Send {
     fn read(&self, address: Self::Address) -> Self::Data;
 }
 
+const ADDRESS_SPACE_SIZE: usize = u16::MAX as usize + 1;
+
 #[derive(Debug)]
 pub struct RamB8A16 {
-    ram: [u8; u16::MAX as usize],
+    ram: [u8; ADDRESS_SPACE_SIZE],
 }
 
 impl Default for RamB8A16 {
     fn default() -> Self {
         Self {
-            ram: [0; u16::MAX as usize],
+            ram: [0; ADDRESS_SPACE_SIZE],
         }
     }
 }
@@ -22,11 +24,10 @@ impl RamB8A16 {
     pub fn new() -> Self {
         Default::default()
     }
-    pub fn flash(&mut self, data: &[u8], displacement: u16) {
-        let displacement = displacement as usize;
-        for (i, &x) in data.iter().enumerate() {
-            let i = (displacement + i) % (u16::MAX as usize);
-            self.ram[i] = x;
+    pub fn flash(&mut self, data: &[u8], mut address: u16) {
+        for &byte in data {
+            self.write(address, byte);
+            address = address.wrapping_add(1);
         }
     }
 }
@@ -41,6 +42,28 @@ impl Memory for RamB8A16 {
 
     fn read(&self, address: Self::Address) -> Self::Data {
         self.ram[address as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_address_can_be_written_and_read() {
+        let mut ram = RamB8A16::new();
+        ram.write(0xffff, 0xa5);
+        assert_eq!(ram.read(0xffff), 0xa5);
+        assert_eq!(ram.read(0), 0);
+    }
+
+    #[test]
+    fn flash_wraps_after_the_last_address() {
+        let mut ram = RamB8A16::new();
+        ram.flash(&[0x11, 0x22, 0x33], 0xfffe);
+        assert_eq!(ram.read(0xfffe), 0x11);
+        assert_eq!(ram.read(0xffff), 0x22);
+        assert_eq!(ram.read(0), 0x33);
     }
 }
 

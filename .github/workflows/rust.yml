@@ -1,0 +1,35 @@
+name: Rust CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Format, check, test, and lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Check formatting
+        run: cargo +1.95.0 fmt -- --check
+
+      - name: Check all targets
+        run: cargo +1.95.0 check --all-targets
+
+      - name: Run tests
+        run: cargo +1.95.0 test
+
+      - name: Run Clippy
+        run: cargo +1.95.0 clippy --all-targets
