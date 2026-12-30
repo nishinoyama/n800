@@ -98,7 +98,7 @@ impl I8080RegisterCode {
         match self {
             Acc | Flag => [Acc, Flag],
             B | C => [B, C],
-            D | E => [D, C],
+            D | E => [D, E],
             W | Z => [W, Z],
             H | L => [H, L],
             other => panic!("No Pair for {:?}!", other),
@@ -131,7 +131,6 @@ impl I8080RegisterCode16 {
             WZ => [W, Z],
             SP => [SpH, SpL],
             PC => [PcH, PcL],
-            other => panic!("{:?} Can't be Split", other),
         }
     }
 }
@@ -324,12 +323,12 @@ impl<M> I8080Console<M> {
             RotateLeft => Box::new(Rotator::rotate_left()),
             RotateRight => Box::new(Rotator::rotate_right()),
             RotateLeftThroughCarry => Box::new(
-                Rotator::rotate_right()
+                Rotator::rotate_left()
                     .through_carry()
                     .carried(self.flag_status().contains(Carry)),
             ),
             RotateRightThroughCarry => Box::new(
-                Rotator::rotate_left()
+                Rotator::rotate_right()
                     .through_carry()
                     .carried(self.flag_status().contains(Carry)),
             ),
@@ -337,9 +336,22 @@ impl<M> I8080Console<M> {
         }
     }
 
-    fn alu_op(&mut self, alu: Box<dyn ALU<Data = u8, Flag = StatusFlag>>) {
+    fn alu_op(&mut self, code: I8080AluCode) {
+        use I8080AluCode::*;
         use I8080RegisterCode::Flag;
+        use StatusFlag::Carry;
+
+        let preserved = match code {
+            Increment | Decrement => Carry.into(),
+            RotateLeft | RotateRight | RotateLeftThroughCarry | RotateRightThroughCarry => {
+                !EnumSet::only(Carry)
+            }
+            ComplementAcc => EnumSet::all(),
+            _ => EnumSet::empty(),
+        };
+        let alu = self.alu_from_code(code);
         let (res, flag) = alu.op(self.acc_reg().reg.read(), self.tmp_reg().reg.read());
+        let flag = (flag & !preserved) | (self.flag_status() & preserved);
         self.data_bus.set(res);
         self.code_reg_mut(Flag).reg.load(Self::flag_scramble(flag));
     }
@@ -347,14 +359,14 @@ impl<M> I8080Console<M> {
     pub fn alu_with_reg(&mut self, alu: I8080AluCode, rhs: I8080RegisterCode) {
         self.code_reg_mut(rhs).read_to_data();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(alu));
+        self.alu_op(alu);
         self.acc_reg().load_from_data();
     }
 
     pub fn alu_with_reg_to_reg(&mut self, alu: I8080AluCode, rhs: I8080RegisterCode) {
         self.code_reg_mut(rhs).read_to_data();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(alu));
+        self.alu_op(alu);
         self.code_reg_mut(rhs).load_from_data();
     }
 
@@ -362,7 +374,7 @@ impl<M> I8080Console<M> {
         use I8080AluCode::Sub;
         self.code_reg_mut(rhs).read_to_data();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(Sub));
+        self.alu_op(Sub);
     }
 
     /// practically used for Carry Flag.
@@ -518,9 +530,9 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
     pub fn move_reg16_immediate(&mut self, dst: I8080RegisterCode16) {
         let [h, l] = dst.split();
         self.fetch_instruction();
-        self.code_reg_mut(h).load_from_data();
-        self.fetch_instruction();
         self.code_reg_mut(l).load_from_data();
+        self.fetch_instruction();
+        self.code_reg_mut(h).load_from_data();
     }
 
     /// practically, dst is Acc
@@ -559,21 +571,17 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
 
     /// practically, src is HL
     pub fn store_reg16_direct(&mut self, src: I8080RegisterCode16) {
-        use I8080RegisterCode::{W, Z};
         use I8080RegisterCode16::WZ;
         let [h, l] = src.split();
-        self.fetch_instruction();
-        self.code_reg_mut(W).load_from_data();
-        self.fetch_instruction();
-        self.code_reg_mut(Z).load_from_data();
+        self.fetch_operand_to_wz();
         self.code_reg16_read_to_address(WZ);
-        self.code_reg_mut(h).read_to_data();
+        self.code_reg_mut(l).read_to_data();
         self.store();
 
         self.reg16_increment(WZ);
 
         self.code_reg16_read_to_address(WZ);
-        self.code_reg_mut(l).read_to_data();
+        self.code_reg_mut(h).read_to_data();
         self.store();
     }
 
@@ -592,21 +600,21 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
     pub fn alu_with_mem(&mut self, alu: I8080AluCode) {
         self.fetch_hl();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(alu));
+        self.alu_op(alu);
         self.acc_reg().load_from_data();
     }
 
     pub fn alu_with_mem_to_mem(&mut self, alu: I8080AluCode) {
         self.fetch_hl();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(alu));
+        self.alu_op(alu);
         self.store();
     }
 
     pub fn alu_with_immediate(&mut self, alu: I8080AluCode) {
         self.fetch_instruction();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(alu));
+        self.alu_op(alu);
         self.acc_reg().load_from_data();
     }
 
@@ -614,14 +622,14 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
         use I8080AluCode::Sub;
         self.fetch_hl();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(Sub));
+        self.alu_op(Sub);
     }
 
     pub fn cmp_with_immediate(&mut self) {
         use I8080AluCode::Sub;
         self.fetch_instruction();
         self.tmp_reg().load_from_data();
-        self.alu_op(self.alu_from_code(Sub));
+        self.alu_op(Sub);
     }
 
     pub fn jump_immediate(&mut self, cond: I8080JumpCondition) {
@@ -633,60 +641,34 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
     }
 
     pub fn call_immediate(&mut self, cond: I8080JumpCondition) {
-        use I8080RegisterCode16::{PC, SP, WZ};
+        use I8080RegisterCode16::{PC, WZ};
         self.fetch_operand_to_wz();
         if self.satisfying_condition(cond) {
-            let [pch, pcl] = PC.split();
-            self.reg16_increment(SP);
-            self.code_reg_mut(pch).read_to_data();
-            self.code_reg16_read_to_address(SP);
-            self.store();
-
-            self.reg16_decrement(SP);
-            self.code_reg_mut(pcl).read_to_data();
-            self.code_reg16_read_to_address(SP);
-            self.store();
-
+            self.push_reg16(PC);
             self.load_reg16_from_reg16(PC, WZ);
         }
     }
     pub fn ret(&mut self, cond: I8080JumpCondition) {
-        use I8080RegisterCode::{W, Z};
-        use I8080RegisterCode16::{PC, SP, WZ};
+        use I8080RegisterCode16::{PC, WZ};
         if self.satisfying_condition(cond) {
-            self.code_reg16_read_to_address(SP);
-            self.fetch();
-            self.code_reg_mut(Z).load_from_data();
-            self.reg16_increment(SP);
-
-            self.code_reg16_read_to_address(SP);
-            self.fetch();
-            self.code_reg_mut(W).load_from_data();
-            self.reg16_increment(SP);
-
+            self.pop_reg16(WZ);
             self.load_reg16_from_reg16(PC, WZ);
         }
     }
 
     /// restart, that equals `call n*8`
     pub fn restart(&mut self, n: u8) {
-        use I8080RegisterCode16::{PC, SP, WZ};
-        let [pch, pcl] = [0, n * 8];
-        self.reg16_decrement(SP);
-        self.data_bus.set(pch);
-        self.code_reg16_read_to_address(SP);
-        self.store();
-
-        self.reg16_decrement(SP);
-        self.data_bus.set(pcl);
-        self.code_reg16_read_to_address(SP);
-        self.store();
-
-        self.load_reg16_from_reg16(PC, WZ);
+        use I8080RegisterCode::{PcH, PcL};
+        use I8080RegisterCode16::PC;
+        self.push_reg16(PC);
+        self.data_bus.set(0);
+        self.code_reg_mut(PcH).load_from_data();
+        self.data_bus.set(n * 8);
+        self.code_reg_mut(PcL).load_from_data();
     }
 
     pub fn push_reg16(&mut self, code: I8080RegisterCode16) {
-        use I8080RegisterCode16::SP;
+        use I8080RegisterCode16::{PSW, SP};
         let [h, l] = code.split();
         self.reg16_decrement(SP);
         self.code_reg_mut(h).read_to_data();
@@ -695,21 +677,28 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
 
         self.reg16_decrement(SP);
         self.code_reg_mut(l).read_to_data();
+        if code == PSW {
+            self.data_bus.set(Self::flag_scramble(self.flag_status()));
+        }
         self.code_reg16_read_to_address(SP);
         self.store();
     }
 
     pub fn pop_reg16(&mut self, code: I8080RegisterCode16) {
-        use I8080RegisterCode16::SP;
+        use I8080RegisterCode16::{PSW, SP};
         let [h, l] = code.split();
         self.code_reg16_read_to_address(SP);
         self.fetch();
-        self.code_reg_mut(h).load_from_data();
+        if code == PSW {
+            let flags = Self::flag_collect(self.data_bus.get());
+            self.data_bus.set(Self::flag_scramble(flags));
+        }
+        self.code_reg_mut(l).load_from_data();
         self.reg16_increment(SP);
 
         self.code_reg16_read_to_address(SP);
         self.fetch();
-        self.code_reg_mut(l).load_from_data();
+        self.code_reg_mut(h).load_from_data();
         self.reg16_increment(SP);
     }
 
@@ -789,7 +778,7 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
                     self.move_reg16_immediate(Self::reg16_code_from_bits(dst / 2))
                 }
                 (dst, 2) if dst % 2 == 0 => {
-                    self.move_indirect(Acc, Self::reg16_code_from_bits(dst / 2))
+                    self.store_indirect(Acc, Self::reg16_code_from_bits(dst / 2))
                 }
                 (dst, 2) if dst % 2 == 1 => {
                     self.move_indirect(Acc, Self::reg16_code_from_bits(dst / 2))
@@ -798,7 +787,7 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
                     self.reg16_increment(Self::reg16_code_from_bits(dst / 2));
                 }
                 (dst, 3) if dst % 2 == 1 => {
-                    self.reg16_increment(Self::reg16_code_from_bits(dst / 2));
+                    self.reg16_decrement(Self::reg16_code_from_bits(dst / 2));
                 }
                 (dst, 4) => self.alu_with_reg_to_reg(Increment, Self::reg_code_from_bits(dst)),
                 (dst, 5) => self.alu_with_reg_to_reg(Decrement, Self::reg_code_from_bits(dst)),
@@ -853,8 +842,8 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
             },
             3 => match (dst, src) {
                 (1, 1) => self.ret(Anytime),
-                (2, 1) => self.ret(Anytime), // <= unspecified
-                (4, 1) => self.pop_reg16(PSW),
+                (3, 1) => self.ret(Anytime), // <= unspecified
+                (6, 1) => self.pop_reg16(PSW),
                 (5, 1) => self.load_reg16_from_reg16(PC, HL),
                 (7, 1) => self.load_reg16_from_reg16(SP, HL),
                 (0, 3) => self.jump_immediate(Anytime),
@@ -867,7 +856,7 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
                 (7, 3) => self.enable_interrupt(),
                 (1, 5) => self.call_immediate(Anytime),
                 (3, 5) => self.call_immediate(Anytime), // <= unspecified
-                (4, 5) => self.push_reg16(PSW),
+                (6, 5) => self.push_reg16(PSW),
                 (5, 5) => self.call_immediate(Anytime), // <= unspecified
                 (7, 5) => self.call_immediate(Anytime), // <= unspecified
                 (0, 6) => self.alu_with_immediate(Add),
@@ -895,6 +884,22 @@ impl<M: Memory<Data = u8, Address = u16>> I8080Console<M> {
         while !self.halted {
             self.execute();
         }
+    }
+}
+
+impl<M> ProcDataRegisters<I8080RegisterCode> for I8080Console<M> {
+    fn data_reg_read(&mut self, code: &I8080RegisterCode) {
+        self.code_reg_mut(*code).read_to_data();
+    }
+
+    fn data_reg_load(&mut self, code: &I8080RegisterCode) {
+        self.code_reg_mut(*code).load_from_data();
+    }
+}
+
+impl<M> ProcAddressingRegisters<I8080RegisterCode16> for I8080Console<M> {
+    fn addressing_reg_read(&mut self, code: &I8080RegisterCode16) {
+        self.code_reg16_read_to_address(*code);
     }
 }
 
@@ -927,11 +932,159 @@ impl I8080AllRAM {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::memory::RamB8A16;
-    use crate::processor::i8080::I8080Console;
-    use std::sync::{Arc, Mutex};
+    pub(crate) fn with_program(program: &[u8]) -> (I8080Console<RamB8A16>, Arc<Mutex<RamB8A16>>) {
+        let mut ram = RamB8A16::new();
+        ram.flash(program, 0);
+        let memory = Arc::new(Mutex::new(ram));
+        let cpu = I8080Console {
+            memory: Arc::clone(&memory),
+            ..Default::default()
+        };
+        (cpu, memory)
+    }
+
+    #[test]
+    fn lxi_stax_ldax_and_dcx() {
+        use I8080RegisterCode::Acc;
+        use I8080RegisterCode16::{BC, DE};
+        let (mut cpu, ram) = with_program(&[
+            0x01, 0x34, 0x12, 0x11, 0x00, 0x00, // LXI B,1234h / LXI D,0
+            0x1b, 0x3e, 0xa5, 0x02, 0x12, // DCX D / MVI A,A5h / STAX B / STAX D
+            0x3e, 0x00, 0x0a, 0x3e, 0x00, 0x1a, 0x76, // Read back via LDAX B and LDAX D
+        ]);
+        for _ in 0..8 {
+            cpu.execute();
+        }
+        assert_eq!(cpu.code_reg_as_u8(Acc), 0xa5);
+        cpu.execute();
+        cpu.execute();
+        assert_eq!(cpu.code_reg_as_u8(Acc), 0xa5);
+        assert_eq!(cpu.code_reg16_as_u16(BC), 0x1234);
+        assert_eq!(cpu.code_reg16_as_u16(DE), 0xffff);
+        assert_eq!(ram.lock().unwrap().read(0x1234), 0xa5);
+        assert_eq!(ram.lock().unwrap().read(0xffff), 0xa5);
+    }
+
+    #[test]
+    fn shld_and_lhld_wrap_at_address_boundary() {
+        use I8080RegisterCode16::HL;
+        for address in [0x40feu16, 0xffff] {
+            let [low, high] = address.to_le_bytes();
+            let (mut cpu, ram) = with_program(&[
+                0x21, 0xcd, 0xab, 0x22, low, high, // LXI H,ABCDh / SHLD addr
+                0x21, 0x00, 0x00, 0x2a, low, high, // LXI H,0 / LHLD addr
+            ]);
+            for _ in 0..4 {
+                cpu.execute();
+            }
+            assert_eq!(cpu.code_reg16_as_u16(HL), 0xabcd);
+            let ram = ram.lock().unwrap();
+            assert_eq!(ram.read(address), 0xcd);
+            assert_eq!(ram.read(address.wrapping_add(1)), 0xab);
+        }
+    }
+
+    #[test]
+    fn call_and_rst_push_the_following_pc() {
+        use I8080RegisterCode16::{PC, SP};
+        let (mut cpu, ram) = with_program(&[0x31, 0x00, 0x00, 0xc3, 0x34, 0x12, 0x00, 0x00, 0xc9]);
+        ram.lock()
+            .unwrap()
+            .flash(&[0xcd, 0x00, 0x20, 0xcf, 0x76], 0x1234);
+        ram.lock().unwrap().write(0x2000, 0xc9);
+        cpu.execute(); // LXI SP,0
+        cpu.execute(); // JMP 1234h
+        for (target, return_pc) in [(0x2000, 0x1237u16), (8, 0x1238)] {
+            cpu.execute();
+            assert_eq!(cpu.code_reg16_as_u16(PC), target);
+            assert_eq!(cpu.code_reg16_as_u16(SP), 0xfffe);
+            let [low, high] = return_pc.to_le_bytes();
+            assert_eq!(ram.lock().unwrap().read(0xfffe), low);
+            assert_eq!(ram.lock().unwrap().read(0xffff), high);
+            cpu.execute(); // RET
+            assert_eq!(cpu.code_reg16_as_u16(PC), return_pc);
+            assert_eq!(cpu.code_reg16_as_u16(SP), 0);
+        }
+    }
+
+    #[test]
+    fn undocumented_8080_branch_aliases() {
+        use I8080RegisterCode16::{PC, SP};
+        for call in [0xdd, 0xed, 0xfd] {
+            let (mut cpu, _) = with_program(&[
+                0x31, 0x00, 0x20, 0xcb, 0x07, 0x00, 0x76, call, 0x0b, 0x00, 0x76, 0xd9,
+            ]);
+            for (pc, sp) in [(3, 0x2000), (7, 0x2000), (11, 0x1ffe), (10, 0x2000)] {
+                cpu.execute();
+                assert_eq!(cpu.code_reg16_as_u16(PC), pc);
+                assert_eq!(cpu.code_reg16_as_u16(SP), sp);
+            }
+        }
+    }
+
+    #[test]
+    fn push_and_pop_decode_register_pairs_and_psw() {
+        use I8080RegisterCode16::{BC, DE, HL, PSW, SP};
+        for (push, pop, pair) in [
+            (0xc5, 0xc1, BC),
+            (0xd5, 0xd1, DE),
+            (0xe5, 0xe1, HL),
+            (0xf5, 0xf1, PSW),
+        ] {
+            let (mut cpu, ram) = with_program(&[0x31, 0x00, 0x20, push, pop]);
+            let [high, low] = pair.split();
+            cpu.code_reg_mut(high).reg.load(0xa5);
+            cpu.code_reg_mut(low).reg.load(0xfd);
+            cpu.execute(); // LXI SP,2000h
+            cpu.execute(); // PUSH
+            assert_eq!(cpu.code_reg16_as_u16(SP), 0x1ffe);
+            assert_eq!(ram.lock().unwrap().read(0x1fff), 0xa5);
+            assert_eq!(
+                ram.lock().unwrap().read(0x1ffe),
+                if pair == PSW { 0xd7 } else { 0xfd }
+            );
+            cpu.code_reg_mut(high).reg.load(0);
+            cpu.code_reg_mut(low).reg.load(0);
+            ram.lock().unwrap().write(0x1ffe, 0xfd);
+            cpu.execute(); // POP
+            assert_eq!(
+                cpu.code_reg16_as_u16(pair),
+                if pair == PSW { 0xa5d7 } else { 0xa5fd }
+            );
+            assert_eq!(cpu.code_reg16_as_u16(SP), 0x2000);
+        }
+    }
+
+    #[test]
+    fn flag_effects_follow_the_executed_opcode() {
+        use I8080RegisterCode::{Acc, Flag};
+        // (opcode, immediate, A, F, expected A, expected F)
+        for (op, imm, acc, flags, expected_acc, expected_flags) in [
+            (0x07, 0, 0x80, 0xd6, 0x01, 0xd7), // RLC
+            (0x0f, 0, 0x01, 0xd6, 0x80, 0xd7), // RRC
+            (0x17, 0, 0x20, 0xd7, 0x41, 0xd6), // RAL
+            (0x1f, 0, 0x02, 0xd7, 0x81, 0xd6), // RAR
+            (0x2f, 0, 0xff, 0xd7, 0x00, 0xd7), // CMA
+            (0x3c, 0, 0xff, 0x02, 0x00, 0x56), // INR A
+            (0x3d, 0, 0x01, 0x03, 0x00, 0x57), // DCR A
+            (0x3d, 0, 0x00, 0x02, 0xff, 0x86), // DCR A
+            (0xa7, 0, 0x08, 0x03, 0x08, 0x12), // ANA A
+            (0xe6, 8, 0x00, 0x03, 0x00, 0x56), // ANI 08h
+            (0xe6, 7, 0x07, 0x13, 0x07, 0x02), // ANI 07h
+            (0xfe, 0, 0x01, 0x03, 0x01, 0x12), // CPI 00h
+            (0x27, 0, 0x9b, 0x02, 0x01, 0x13), // DAA
+            (0x27, 0, 0x12, 0x03, 0x72, 0x07), // DAA preserves carry
+        ] {
+            let (mut cpu, _) = with_program(&[op, imm]);
+            cpu.code_reg_mut(Acc).reg.load(acc);
+            cpu.code_reg_mut(Flag).reg.load(flags);
+            cpu.execute();
+            assert_eq!(cpu.code_reg_as_u8(Acc), expected_acc, "opcode {op:02x}");
+            assert_eq!(cpu.code_reg_as_u8(Flag), expected_flags, "opcode {op:02x}");
+        }
+    }
     #[test]
     fn movement() {
         use crate::memory::RamB8A16;

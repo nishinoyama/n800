@@ -64,7 +64,7 @@ pub mod bit8 {
             &mut self.h
         }
         pub fn l_mut(&mut self) -> &mut Register8 {
-            &mut self.h
+            &mut self.l
         }
         pub fn increment(&mut self) {
             let hl = self.as_u16();
@@ -111,6 +111,13 @@ pub mod bit8 {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn register_pair_low_byte_can_be_written() {
+            let mut pair = Register8Pair::new(Register8::new(0x12), Register8::new(0x34));
+            pair.l_mut().load(0xab);
+            assert_eq!(pair.read(), 0x12ab);
+        }
 
         #[test]
         fn reg8_16() {

@@ -73,10 +73,19 @@ flowchart TD
 汎用 `Instruction<P>` trait は別途存在するが、移行が完了していない。
 統合するか、命令デコードとマイクロ操作を分離するか、直接実行型を維持するかは未確定。
 
+### 命令単位の互換性
+
+- CALL と RST は次の命令を指す PC を PUSH と同じデータパスでスタックへ積む。SP を先にデクリメントして上位バイトを格納し、次に下位バイトを格納する。RET は逆順に読み出す。
+- ALU は結果とフラグ候補を返し、CPU が命令ごとに保持するフラグを選ぶ。8080 の減算では CY に借りを、AC に下位ニブルの加算器からの桁上がりを記録する。8080 の ANA/ANI の AC には両オペランドの bit 3 の OR を使う。 [Intel 8080 Assembly Language Programming Manual, Rev. C](https://mark-ogden.uk/files/intel/publications/98-004C%208080%20Assembly%20Language%20Programming%20Manual-Jan76.pdf)、[Intel 8080/8085 Assembly Language Programming Manual, §1](https://bitsavers.trailing-edge.com/components/intel/MCS80/9800301D_8080_8085_Assembly_Language_Programming_Manual_May81.pdf#page=22)
+- 8080 の非公式オペコード `CB` は JMP、`D9` は RET、`DD`・`ED`・`FD` は CALL として扱う。 [MAME の 8080 デコーダ](https://github.com/mamedev/mame/blob/master/src/devices/cpu/i8085/i8085.cpp)
+
 ### 外部I/O・割り込み
 
 IN/OUT は標準入出力の仮実装、EI/DI は空実装。
 ポートI/O、割り込み要求、割り込み許可状態、HALTからの復帰、EIの遅延効果などは、Intel 8080 の仕様と検証に基づいて設計する。
+
+- IN/OUT の第2バイトは8ビットのデバイス番号で、転送先または転送元は A。フラグは保持する。 [Intel 8080 Assembly Language Programming Manual, Rev. C, pp. 38–39](https://mark-ogden.uk/files/intel/publications/98-004C%208080%20Assembly%20Language%20Programming%20Manual-Jan76.pdf)
+- EI で有効化した割り込みの受付は次の命令の終了後。割り込み応答と HALT 復帰はシステムマニュアル第2章の Interrupt Sequences と Halt Sequences、バス・タイミングは同章の表2-1と図2-4・2-5を参照する。 [Intel 8080 データシート](https://mark-ogden.uk/files/intel/publications/8080%20Microprocessor.pdf#page=2)、[Intel 8080 Microcomputer Systems User’s Manual](https://www.bitsavers.org/components/intel/MCS80/98-153B_Intel_8080_Microcomputer_Systems_Users_Manual_197509.pdf#page=19)
 
 ## 関連する先行実装
 

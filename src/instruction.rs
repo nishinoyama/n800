@@ -80,20 +80,23 @@ mod tests {
     use crate::instruction::{
         AddressingRegisterInstruction, DataRegisterInstruction, Instruction, MemoryInstruction,
     };
-    use crate::processor::i8080::I8080Console;
+    use crate::memory::Memory;
+    use crate::processor::i8080::tests::with_program;
 
     #[test]
     fn i8080test() {
         use crate::processor::i8080::I8080RegisterCode::*;
         use crate::processor::i8080::I8080RegisterCode16::*;
-        let mut p = I8080Console::default();
+        let (mut p, memory) = with_program(&[1, 2, 3, 4]);
         let p = &mut p;
-        p.flash(&[1, 2, 3, 4]);
         MemoryInstruction::Fetch.execute(p);
         DataRegisterInstruction::load(L).execute(p);
         AddressingRegisterInstruction(HL).execute(p);
         MemoryInstruction::Fetch.execute(p);
         DataRegisterInstruction::load(Acc).execute(p);
-        println!("{:?}", p.code_reg_mut(Acc));
+        AddressingRegisterInstruction(PC).execute(p);
+        DataRegisterInstruction::read(Acc).execute(p);
+        MemoryInstruction::Store.execute(p);
+        assert_eq!(memory.lock().unwrap().read(0), 2);
     }
 }

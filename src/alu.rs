@@ -107,8 +107,8 @@ pub mod bit8 {
             }
             let (res, mut status) = primary_adder(self.cin, lhs, rhs);
             if self.neg {
+                // 8080 subtraction reports byte borrow and the adder's nibble carry.
                 status ^= StatusFlag::Carry;
-                status ^= StatusFlag::AuxiliaryCarry;
             }
             (res, status)
         }
@@ -125,15 +125,10 @@ pub mod bit8 {
         type Data = u8;
 
         fn op(&self, _lhs: Self::Data, rhs: Self::Data) -> (Self::Data, EnumSet<Self::Flag>) {
-            let (res, carry) = match self {
-                IncDecOperator::Increase => rhs.overflowing_add(1),
-                IncDecOperator::Decrease => rhs.overflowing_sub(1),
-            };
-            let mut status = StatusFlag::set_by_result(res);
-            if carry {
-                status |= StatusFlag::Carry;
+            match self {
+                IncDecOperator::Increase => Adder::adder().op(rhs, 1),
+                IncDecOperator::Decrease => Adder::subber().op(rhs, 1),
             }
-            (res, status)
         }
     }
 
@@ -156,7 +151,11 @@ pub mod bit8 {
                 LogicalOperator::Not => !rhs,
                 LogicalOperator::Xor => lhs ^ rhs,
             };
-            (res, StatusFlag::set_by_result(res))
+            let mut status = StatusFlag::set_by_result(res);
+            if *self == Self::And && (lhs | rhs) & 0x08 != 0 {
+                status |= StatusFlag::AuxiliaryCarry;
+            }
+            (res, status)
         }
     }
 
@@ -260,7 +259,6 @@ pub mod bit8 {
             let res = (msb << 4) | (lsb & 0xf);
             let mut status = StatusFlag::set_by_result(res);
             if lsb >= 0x10 {
-                // unspecified
                 status |= StatusFlag::AuxiliaryCarry;
             }
             if msb >= 0x10 || self.carry {
@@ -292,11 +290,11 @@ pub mod bit8 {
             );
             assert_eq!(c_adder.op(6, 9), (16, AuxiliaryCarry.into()));
             let subber = Adder::subber();
-            assert_eq!(subber.op(18, 3), (15, Parity | AuxiliaryCarry));
-            assert_eq!(subber.op(16, 19), (253, Sign | Carry | AuxiliaryCarry));
-            assert_eq!(subber.op(9, 9), (0, Zero | Parity));
+            assert_eq!(subber.op(18, 3), (15, Parity.into()));
+            assert_eq!(subber.op(16, 19), (253, Sign | Carry));
+            assert_eq!(subber.op(9, 9), (0, Zero | Parity | AuxiliaryCarry));
             let b_subber = Adder::borrowed_subber();
-            assert_eq!(b_subber.op(10, 3), (6, Parity.into()));
+            assert_eq!(b_subber.op(10, 3), (6, Parity | AuxiliaryCarry));
             let alus: Vec<Box<dyn ALU<Flag = StatusFlag, Data = u8>>> = vec![
                 (Box::new(Adder::adder())),
                 (Box::new(Adder::subber())),
@@ -309,6 +307,39 @@ pub mod bit8 {
                 "{:?}",
                 alus.iter().map(|alu| alu.op(31, 41)).collect::<Vec<_>>()
             );
+        }
+
+        #[test]
+        fn add_and_subtract_all_operands_with_and_without_carry() {
+            use StatusFlag::{AuxiliaryCarry, Carry};
+
+            for (carry, adder, subber) in [
+                (0, Adder::adder(), Adder::subber()),
+                (1, Adder::carried_adder(), Adder::borrowed_subber()),
+            ] {
+                for lhs in 0..=255i16 {
+                    for rhs in 0..=255i16 {
+                        let sum = lhs + rhs + carry;
+                        let diff = lhs - rhs - carry;
+                        let low_diff = (lhs & 15) - (rhs & 15) - carry;
+                        let low_sum = (lhs & 15) + (rhs & 15) + carry;
+                        for (op, expected, cy, ac) in [
+                            (adder, sum, sum > 255, low_sum > 15),
+                            (subber, diff, diff < 0, low_diff >= 0),
+                        ] {
+                            let expected = expected as u8;
+                            let mut flags = StatusFlag::set_by_result(expected);
+                            if cy {
+                                flags |= Carry;
+                            }
+                            if ac {
+                                flags |= AuxiliaryCarry;
+                            }
+                            assert_eq!(op.op(lhs as u8, rhs as u8), (expected, flags));
+                        }
+                    }
+                }
+            }
         }
 
         #[test]
